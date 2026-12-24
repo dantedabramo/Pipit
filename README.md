@@ -55,7 +55,7 @@ Pipit has real GPS and its own SIM card, so it can report from far away. When yo
 </tr>
 </table>
 
-It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws. The [case test report](docs/Pipit_case_test_report.pdf) shows where it is strong and where it breaks. Those tests are computer simulations, not tests of a printed case.
+It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws. The [case test report](docs/Pipit_case_test_report.pdf) shows where it is strong and where it breaks. Those tests are computer simulations, not tests of a printed case. To see the real size first, print and fold the [paper Pipit](docs/Paper_Pipit_US_Letter.pdf).
 
 ## Build one
 
