@@ -11,7 +11,7 @@
 ![Board: Walter ESP32-S3](https://img.shields.io/badge/board-Walter_ESP32--S3-123F7C)
 [![Licence: CC BY-NC-SA 4.0](https://img.shields.io/badge/licence-CC_BY--NC--SA_4.0-555)](LICENSE)
 
-[Parts](docs/PARTS.md) · [Build](docs/BUILD.md) · [Wiring](docs/WIRING.md) · [App](docs/APP.md) · [Printable blueprint](docs/Pipit_blueprint_white_paper.pdf)
+[Parts](docs/PARTS.md) · [Build](docs/BUILD.md) · [Wiring](docs/WIRING.md) · [App](docs/APP.md) · [Printable blueprint](docs/Pipit_blueprint_white_paper.pdf) · [Case tests](docs/Pipit_case_test_report.pdf)
 
 </div>
 
@@ -55,7 +55,7 @@ Pipit has real GPS and its own SIM card, so it can report from far away. When yo
 </tr>
 </table>
 
-It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws.
+It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws. The [case test report](docs/Pipit_case_test_report.pdf) shows where it is strong and where it breaks. Those tests are computer simulations, not tests of a printed case.
 
 ## Build one
 
@@ -72,7 +72,7 @@ It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two scre
 | [`code/PartsTest`](code/PartsTest) | Tests one part at a time. Load this first |
 | [`code/Pipit`](code/Pipit) | The tracker's code |
 | [`case`](case) | The 3D-printed case. Open `Case_print.3mf`, or use the two STL files |
-| [`docs`](docs) | Parts, build steps, wiring, app messages and the blueprint to print |
+| [`docs`](docs) | Parts, build steps, wiring, app messages, the case test report and the blueprint to print |
 | [`images`](images) | The drawing, the blueprint pictures and the app icon |
 
 ## Good to know
