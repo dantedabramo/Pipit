@@ -47,7 +47,7 @@ Upload `code/Pipit/Pipit.ino`. There is nothing to fill in if you use a Hologram
 
 ![The case, pulled apart and from above](../images/blueprint/case.png)
 
-1. Print both parts in PETG: 4 walls, 30% infill, no supports. Use white for the lid, so the light shines through.
+1. Print both parts in PETG: 4 walls, no supports. Use 100% infill for the lid and 30% for the bottom. Use white for the lid, so the light shines through.
 2. Put the SIM in before the board. The rings on the lid mark the GPS side, which faces the sky.
 3. Close it with two M3 × 10 screws, then test the cell signal again.
 
