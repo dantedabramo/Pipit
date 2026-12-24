@@ -1,0 +1,20 @@
+services:
+  pipit:
+    build: .
+    restart: always
+    environment:
+      BEHIND_PROXY: "1"
+      # Fill these in when you have an Apple developer account
+      # APNS_KEY_FILE: /keys/apple.p8
+      # APNS_KEY_ID: ""
+      # APNS_TEAM_ID: ""
+      # APNS_BUNDLE_ID: ""
+    volumes: ["data:/data", "./keys:/keys:ro"]
+    ports: ["1883:1883"]        # trackers connect here
+  caddy:                        # gives phones one secure https address
+    image: caddy:2
+    restart: always
+    command: caddy reverse-proxy --from ${DOMAIN} --to pipit:8080
+    volumes: ["caddy:/data"]
+    ports: ["80:80", "443:443"]
+volumes: { data: {}, caddy: {} }

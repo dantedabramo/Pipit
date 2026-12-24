@@ -1,0 +1,9 @@
+node_modules/
+data/
+keys/
+*.pem
+*.p8
+.env
+*.pipit
+build/
+.DS_Store

@@ -1,0 +1,164 @@
+# How an app talks to Pipit
+
+An app pairs once over Bluetooth, signs in to the message server, reads messages and sends commands. Nobody types a key or a password.
+
+## Bluetooth addresses
+
+Every address is `7b1e00XX-5c3a-4b8e-9d2f-1a6c4e8b2f10`, with these two characters in place of `XX`:
+
+| XX | Name | Use |
+|---|---|---|
+| `10` | Pairing service | Scan for this. Seen only while pairing is open |
+| `01` | Main service | Scan for this later, to find a paired tracker |
+| `02` | Command | Write |
+| `03` | Status | Read |
+| `04` | Info | Read |
+| `05` | Pair | Write, and turn on notifications |
+| `06` | Update | Write |
+| `07` | Alert | Turn on notifications |
+
+## Pairing
+
+Holding the button for 3 seconds opens pairing for 2 minutes. The two sides then talk through Pair. The first byte, in hex, says what each message is.
+
+| Step | From | Bytes |
+|---|---|---|
+| 1 | App | `01 01` |
+| 2 | Tracker | `81`, then a 32-byte promise |
+| 3 | App | `02`, the app's public key (65), a random number (16) |
+| 4 | Tracker | `82`, its public key (65), its random number (16) |
+| 5 | Tracker | Beeps the code. The app shows the same four digits |
+| 6 | Owner | Presses the tracker's button once |
+| 7 | Tracker | `83`, then an encrypted message with its `id` and `fw` |
+
+The app sends `03` to hear the code again, or `04` to stop. The tracker answers `F0` if pairing is closed, or `F1` for a bad key.
+
+**Work out the key and the code.** Keys are P-256, in the 65-byte form Apple's CryptoKit calls x963. A plus sign means joined end to end.
+
+1. SHA-256 of tracker key + tracker number must equal the promise from step 2. If not, stop.
+2. Shared secret = the app's private key with the tracker's public key (ECDH).
+3. Salt = SHA-256 of the text `pipit-pair-1` + tracker key + tracker number + app key + app number.
+4. Secret key = HKDF-SHA256 of the shared secret, with that salt, info `pipit owner key`, 32 bytes.
+5. Code = the same HKDF with info `pipit code`. For each of the first four bytes, the digit is 1 plus the byte's lowest two bits.
+
+**Test values, so you can check an app without a tracker:**
+
+| Value | Test example |
+|---|---|
+| App private key | `01` repeated 32 times |
+| Tracker private key | `02` repeated 32 times |
+| Tracker number | `33` repeated 16 times |
+| App number | `44` repeated 16 times |
+| Promise | `9ba1fa481ff85bb6614cd5d26a7fb876ae53f739f9a88d67568b9a0a5236bf2c` |
+| Secret key | `888a4eee958508b8347fabc27518fec83aa9331015556cddd86ef49913599a9c` |
+| Code | 2 3 2 4 |
+| Server password | `dee8c7773191069d203e15983f5787b7` |
+
+## Messages
+
+Every message is AES-256-GCM: a 12-byte nonce, the encrypted text, then a 16-byte tag. CryptoKit calls this the combined form.
+
+| To test | Value |
+|---|---|
+| Key | `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` |
+| Message | `000102030405060708090a0b7635e02df0d5f22bbd71b7e9d48c084db60780eb81508fccf41c4963c1ff836558` |
+| You should get | `1766500000 beep 5` |
+
+Over the internet, messages use MQTT 3.1.1 on these topics:
+
+| Topic | What it carries | Kept for later? |
+|---|---|---|
+| `pipit/ID/status` | Position, battery, last event | Yes |
+| `pipit/ID/info` | Settings and version | Yes |
+| `pipit/ID/alert` | A short copy of each new event | No |
+| `pipit/ID/track` | History you asked for | No |
+| `pipit/ID/cmd` | Commands from the app | Yes |
+
+### Status
+
+| Field | Meaning |
+|---|---|
+| `state` | `awake`, `find`, `asleep` or `flying` |
+| `lat`, `lon` | Last position. Ignore them while `t` is 0 |
+| `t` | When that position was measured, in Unix seconds |
+| `fix` | `false` if it has moved since that position |
+| `acc` | How exact the position is, in metres |
+| `speed`, `sats` | Speed in km/h, and satellites used |
+| `batt` | Rough battery percent, or −1 if not known yet |
+| `signal` | Cell signal in dBm. Closer to zero is better |
+| `event` | `none`, `movement`, `button`, `lowBattery`, `leftZone` or `backInZone` |
+| `eventId` | Goes up by 1 with every event |
+| `armed` | `true` if the movement alert is on |
+| `cmd`, `ok` | Time number of the last command, and whether all of it worked |
+| `v` | Message version, now 3 |
+
+### Info
+
+`name`, `fw`, `report`, `findrate`, `checkin`, `awake`, `sens`, `light`, `zone`, `zoneLat`, `zoneLon`, `zoneM`, `motion`, `history`.
+
+### History
+
+It comes in pieces of up to 10 points. Each piece has `part`, `last`, `cmd` and `points`, and a point is time, latitude, longitude. Subscribe before you ask.
+
+## Commands
+
+1. Write the current time in Unix seconds, a space, then the command, such as `1766500000 beep 5`.
+2. Encrypt it with a new random nonce.
+3. Write it to Command over Bluetooth, or publish it to `pipit/ID/cmd`, retained, with QoS 1.
+4. Wait for a status whose `cmd` is your time number.
+
+Each time number must be higher than the last, which stops anyone replaying an old message. Join several commands with a semicolon. Only the newest message waits for a sleeping tracker.
+
+| Command | What it does | Allowed values |
+|---|---|---|
+| `beep 9` | Beeps for that many seconds | 1 to 60 |
+| `buzz 5` | Vibrates for that many seconds | 1 to 60 |
+| `stop` | Stops sound and vibration | |
+| `locate` | Finds a new position now | |
+| `find 30` | Fast positions for that many minutes | 1 to 240 |
+| `normal` | Ends find mode | |
+| `arm`, `disarm` | Movement alert on or off | |
+| `zone 43.6532 -79.3832 150` | Safe zone: latitude, longitude, metres | 50 to 100000 m |
+| `zone off` | Removes the safe zone | |
+| `fly 8` | All radios off for that many hours | 1 to 24 |
+| `history 24` | Sends saved positions from the last hours | 1 to 720 |
+| `name Red Bike` | Changes the name | Up to 16 characters |
+| `report 120` | Seconds between positions while moving | 30 to 3600 |
+| `findrate 45` | The same in find mode | 30 to 300 |
+| `checkin 60` | Minutes between check-ins while asleep | 5 to 1440 |
+| `awake 5` | Still minutes before it sleeps | 0 to 1440, 0 = never |
+| `sens 8` | Motion sensitivity, 1 is the most sensitive | 1 to 127 |
+| `light on`, `light off` | Status light | |
+| `status`, `info` | Sends that message now | |
+| `apn NAME` | Changes the SIM network name | |
+| `server NAME 1883` | Moves to another server | |
+| `update` | Gets ready for new software | |
+| `forget` | Erases everything, like a factory reset | |
+
+## Bluetooth alerts on iPhone
+
+1. In Xcode, add **Background Modes** and tick **Uses Bluetooth LE accessories**.
+2. Create the `CBCentralManager` with a restore identifier.
+3. After pairing, stay connected and turn on notifications for Alert.
+4. Each alert is encrypted like every other message, and has `event`, `eventId` and `t`.
+5. Show a notification only for an `eventId` you have not seen. The newest alert is sent again each time you reconnect.
+6. When the tracker disconnects, call `connect` again straight away. It does not time out.
+
+If someone swipes the app closed, iOS stops these alerts until they open it again.
+
+## Optional: your own server
+
+This part only matters with [your own server](../code/optional-server). The user name is the tracker's `id`. The password is the first 16 bytes of HMAC-SHA256 of the text `pipit login`, made with the secret key and written as 32 hex characters.
+
+| Request | Body | When |
+|---|---|---|
+| `POST /v1/trackers` | `id`, `password` | Right after pairing |
+| `PUT /v1/trackers/ID/phones` | `token` | To get push alerts on this phone |
+| `DELETE /v1/trackers/ID/phones` | `token` | To stop them |
+| `DELETE /v1/trackers/ID` | None | When the owner removes the tracker |
+
+Bodies are JSON. All but the first use HTTP Basic sign-in with the same user name and password. Then send the tracker your address over Bluetooth with `server YOUR-DOMAIN 1883`, and connect the app to `wss://YOUR-DOMAIN/mqtt`.
+
+**Push alerts:** the server cannot read alerts, so it sends the encrypted message inside a plain push. A Notification Service Extension gets `id` and `m`, decodes `m` from base64, decrypts it, and writes the real words.
+
+**Updates:** send `update` over Bluetooth, then write the whole `Pipit.pipit` file to Update in pieces, in order. The tracker installs it only if the signature is right.
