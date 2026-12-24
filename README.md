@@ -80,7 +80,12 @@ It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two scre
 - It is not waterproof, and a metal suitcase blocks its signals.
 - The SIM uses LTE-M, which is not available in every country.
 - Far-away messages go through a free public test server. They are encrypted, but that server can be slow or down.
-- Track only your own things, never a person without their consent.
+
+## Disclaimer
+
+Pipit is for finding your own things. **Do not use it to track a person, or anything that belongs to someone else, without their consent.** That is illegal in many places.
+
+You are responsible for what you build and how you use it. The creator of Pipit has no part in, and accepts no responsibility for, any illegal use or misuse of it. Pipit comes as is, with no warranty, and you build it at your own risk.
 
 ## Licence
 
