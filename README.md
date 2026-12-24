@@ -53,3 +53,9 @@ Pipit is a work in progress. **It has not been built yet.**
 - The SIM uses LTE-M, which is not available in every country.
 - Until you run your own server, it uses a free public test server. Messages are encrypted there, but the server makes no promises.
 - Track only your own things, never a person without their consent.
+
+## Licence
+
+Copyright © 2026 [dantedabramo](https://github.com/dantedabramo). Everything here is shared under [CC BY-NC-SA 4.0](LICENSE).
+
+You can build Pipit, change it and share it, as long as you give credit, do not use it commercially, and share your version under the same licence. The libraries it uses have their own licences.
