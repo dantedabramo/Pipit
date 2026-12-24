@@ -1,61 +1,92 @@
-<p align="center"><img src="images/icon/Pipit_icon_default.png" width="110" alt="Pipit icon"></p>
+<div align="center">
+
+<img src="images/icon/Pipit_icon_default.png" width="120" alt="Pipit icon">
 
 # Pipit
 
-A small GPS tracker you can build yourself, for a bike or a suitcase. It has real GPS and its own SIM card, so it can report from far away, and it talks to an iPhone app over Bluetooth when you are close.
+**A small GPS tracker you can build yourself, for a bike or a suitcase.**
+
+![Status: in progress](https://img.shields.io/badge/status-in_progress-BF4316)
+![Firmware 4.1](https://img.shields.io/badge/firmware-4.1-123F7C)
+![Board: Walter ESP32-S3](https://img.shields.io/badge/board-Walter_ESP32--S3-123F7C)
+[![Licence: CC BY-NC-SA 4.0](https://img.shields.io/badge/licence-CC_BY--NC--SA_4.0-555)](LICENSE)
+
+[Parts](docs/PARTS.md) · [Build](docs/BUILD.md) · [Wiring](docs/WIRING.md) · [App](docs/APP.md) · [Printable blueprint](docs/Pipit_blueprint_white_paper.pdf)
+
+</div>
+
+Pipit has real GPS and its own SIM card, so it can report from far away. When you are close, it talks to your iPhone over Bluetooth. You pair it with one button.
 
 ![Hand-drawn blueprint of Pipit: the device, the circuit, how it thinks and how it talks](images/pipit-drawing.jpg)
 
-*Drawn by hand. To wire a real one, follow [the wiring table](docs/WIRING.md), because some pin numbers are hard to read in the photo.*
+<div align="center"><sub>Drawn by hand. © 2026 dantedabramo, <a href="images/COPYRIGHT.md">all rights reserved</a>. To wire a real one, use <a href="docs/WIRING.md">the wiring page</a>.</sub></div>
+
+## What it does
+
+| | |
+|---|---|
+| 📍 **Finds itself** | A new position every 2 minutes while it moves. It sleeps when it is still |
+| 🔔 **Warns you** | When it moves, leaves a safe zone, comes back, or runs low on battery |
+| 🔊 **Makes noise** | Beeps or vibrates when you ask |
+| 📶 **Works near and far** | Bluetooth when you are close, the SIM when you are not |
+| ✈️ **Flight mode** | All its radios off for the hours you choose |
+| 🔒 **Keeps it private** | Messages are encrypted with a key only your tracker and your phone have |
+
+## Where the project is
+
+**Pipit is a work in progress, and nobody has built one yet.**
+
+- [x] Circuit, case and parts list designed
+- [x] Tracker code compiles, and passed 27 checks in a simulator
+- [ ] iPhone app (in progress, not in this repository yet)
+- [ ] Test the code on a real board, including the new Bluetooth alerts
+- [ ] Print the case and check the fit
+- [ ] Measure the battery life
 
 > [!WARNING]
 > **Unplug the battery before you plug a cable into the Walter board's own USB.** That socket puts 5 V on the battery wires, and a lithium battery can catch fire.
 
-## Where the project is
+## The device
 
-Pipit is a work in progress. **It has not been built yet.**
+<table>
+<tr>
+<td width="43%"><img src="images/blueprint/device.png" alt="The device, 74 by 62 by 26.5 mm, with its button, light, sound holes and USB-C"></td>
+<td width="57%"><img src="images/blueprint/case.png" alt="The 3D-printed case pulled apart, showing where each part goes"></td>
+</tr>
+</table>
 
-- The code compiles, and it passed 27 checks in a simulator. The newest part, instant Bluetooth alerts in version 4.1, has only been compiled.
-- Nothing has run on a real board, and the case has not been printed.
-- The iPhone app is not finished and is not in this repository. [docs/APP.md](docs/APP.md) explains how an app talks to the tracker.
-
-## What it does
-
-- Sends its position every 2 minutes while it moves, and sleeps when it is still
-- Beeps or vibrates when you ask, to help you find it
-- Alerts you when it moves, or leaves a safe zone
-- Sends alerts over Bluetooth and over the SIM
-- Has a flight mode that turns all its radios off
-- Pairs with one button, and encrypts its messages
+It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws.
 
 ## Build one
 
-1. [Get the parts](docs/PARTS.md)
-2. [Set up your computer and test the board](docs/BUILD.md)
-3. [Wire it](docs/WIRING.md)
-4. Print the case from the [`case`](case) folder
-5. [Connect an app](docs/APP.md)
+1. **[Get the parts.](docs/PARTS.md)** Order the board, SIM and antennas first.
+2. **[Test the board](docs/BUILD.md)** before you solder anything.
+3. **[Wire it](docs/WIRING.md)**, one part at a time.
+4. **[Print the case](case)** in PETG.
+5. **[Connect an app.](docs/APP.md)** The Pipit app is still in progress, so for now this page is for people writing their own.
 
 ## What is in each folder
 
-| Folder | What is there | Do you need it? |
-|---|---|---|
-| [`code/PartsTest`](code/PartsTest) | Tests one part at a time. Load this first | Yes |
-| [`code/Pipit`](code/Pipit) | The tracker's code | Yes |
-| [`case`](case) | The 3D-printed case, 2 parts | Yes |
-| [`docs`](docs) | Parts, wiring, build steps, app messages and a blueprint to print | Yes |
-| [`images`](images) | The drawing and the app icon | No |
-| [`code/optional-server`](code/optional-server) | Your own message server, and the update signer | **Optional** |
+| Folder | What is there |
+|---|---|
+| [`code/PartsTest`](code/PartsTest) | Tests one part at a time. Load this first |
+| [`code/Pipit`](code/Pipit) | The tracker's code |
+| [`case`](case) | The 3D-printed case. Open `Case_print.3mf`, or use the two STL files |
+| [`docs`](docs) | Parts, build steps, wiring, app messages and the blueprint to print |
+| [`images`](images) | The drawing, the blueprint pictures and the app icon |
 
 ## Good to know
 
 - It is not waterproof, and a metal suitcase blocks its signals.
 - The SIM uses LTE-M, which is not available in every country.
-- Until you run your own server, it uses a free public test server. Messages are encrypted there, but the server makes no promises.
+- Far-away messages go through a free public test server. They are encrypted, but that server can be slow or down.
 - Track only your own things, never a person without their consent.
 
 ## Licence
 
-Copyright © 2026 [dantedabramo](https://github.com/dantedabramo). Everything here is shared under [CC BY-NC-SA 4.0](LICENSE).
+Copyright © 2026 [dantedabramo](https://github.com/dantedabramo).
 
-You can build Pipit, change it and share it, as long as you give credit, do not use it commercially, and share your version under the same licence. The libraries it uses have their own licences.
+- **The hand-drawn blueprint** (`images/pipit-drawing.jpg`): [all rights reserved](images/COPYRIGHT.md), in this and every earlier version. Please ask before you use it.
+- **Everything else:** [CC BY-NC-SA 4.0](LICENSE). You can build Pipit, change it and share it, as long as you give credit, do not use it commercially, and share your version under the same licence.
+
+The libraries it uses have their own licences.

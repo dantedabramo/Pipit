@@ -5,6 +5,8 @@
 
 Everything connects to one side of the Walter board, the side with VIN. Solder one part, test it with `PartsTest.ino`, then add the next.
 
+![The full circuit](../images/blueprint/circuit.png)
+
 ## Power
 
 1. Charger **BAT** to Walter **VIN**. Charger **GND** to Walter **GND**.
@@ -56,4 +58,4 @@ Press each plug straight down until it clicks. Always connect the LTE antenna be
 | GNSS | GPS antenna, FXP611 (nearly square) |
 | LTE | Cell antenna, FXUB63 (long) |
 
-The full drawing is in the [blueprint](Pipit_blueprint_white_paper.pdf).
+To print the circuit, use the [blueprint](Pipit_blueprint_white_paper.pdf).

@@ -45,6 +45,8 @@ Upload `code/Pipit/Pipit.ino`. There is nothing to fill in if you use a Hologram
 
 ## 5. Put it in the case
 
+![The case, pulled apart and from above](../images/blueprint/case.png)
+
 1. Print both parts in PETG: 4 walls, 30% infill, no supports. Use white for the lid, so the light shines through.
 2. Put the SIM in before the board. The rings on the lid mark the GPS side, which faces the sky.
 3. Close it with two M3 × 10 screws, then test the cell signal again.
@@ -80,7 +82,7 @@ Upload `code/Pipit/Pipit.ino`. There is nothing to fill in if you use a Hologram
 | Codes do not match | Stop, and start again away from other people |
 | `Looking for network` keeps repeating | Check the LTE antenna, that the SIM is active, and LTE-M coverage |
 | `No GPS here` | Go outside with a clear view of the sky |
-| `Message server not reachable` | Check the server's address, and that port 1883 is open |
+| `Message server not reachable` | The free test server may be down. Try again later |
 | Too many movement alerts | Lower the sensitivity: a higher `sens` number |
 
 ## Safety

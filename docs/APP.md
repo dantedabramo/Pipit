@@ -1,6 +1,10 @@
 # How an app talks to Pipit
 
-An app pairs once over Bluetooth, signs in to the message server, reads messages and sends commands. Nobody types a key or a password.
+The iPhone app is still in progress. This page is what it is being built from, and you can use it to write your own.
+
+![The app's screens and how they connect](../images/blueprint/app.png)
+
+An app pairs once over Bluetooth, then reads messages and sends commands, nearby over Bluetooth or far away over the internet. Nobody types a key or a password.
 
 ## Bluetooth addresses
 
@@ -14,7 +18,7 @@ Every address is `7b1e00XX-5c3a-4b8e-9d2f-1a6c4e8b2f10`, with these two characte
 | `03` | Status | Read |
 | `04` | Info | Read |
 | `05` | Pair | Write, and turn on notifications |
-| `06` | Update | Write |
+| `06` | Update | Not used yet. Updates over Bluetooth are off |
 | `07` | Alert | Turn on notifications |
 
 ## Pairing
@@ -52,7 +56,6 @@ The app sends `03` to hear the code again, or `04` to stop. The tracker answers 
 | Promise | `9ba1fa481ff85bb6614cd5d26a7fb876ae53f739f9a88d67568b9a0a5236bf2c` |
 | Secret key | `888a4eee958508b8347fabc27518fec83aa9331015556cddd86ef49913599a9c` |
 | Code | 2 3 2 4 |
-| Server password | `dee8c7773191069d203e15983f5787b7` |
 
 ## Messages
 
@@ -64,7 +67,7 @@ Every message is AES-256-GCM: a 12-byte nonce, the encrypted text, then a 16-byt
 | Message | `000102030405060708090a0b7635e02df0d5f22bbd71b7e9d48c084db60780eb81508fccf41c4963c1ff836558` |
 | You should get | `1766500000 beep 5` |
 
-Over the internet, messages use MQTT 3.1.1 on these topics:
+Over the internet, messages use MQTT 3.1.1. The tracker connects to the free public test server `broker.hivemq.com` on port 1883, and `ID` is the tracker's `id`:
 
 | Topic | What it carries | Kept for later? |
 |---|---|---|
@@ -131,8 +134,7 @@ Each time number must be higher than the last, which stops anyone replaying an o
 | `light on`, `light off` | Status light | |
 | `status`, `info` | Sends that message now | |
 | `apn NAME` | Changes the SIM network name | |
-| `server NAME 1883` | Moves to another server | |
-| `update` | Gets ready for new software | |
+| `server NAME 1883` | Uses another MQTT server | |
 | `forget` | Erases everything, like a factory reset | |
 
 ## Bluetooth alerts on iPhone
@@ -145,20 +147,3 @@ Each time number must be higher than the last, which stops anyone replaying an o
 6. When the tracker disconnects, call `connect` again straight away. It does not time out.
 
 If someone swipes the app closed, iOS stops these alerts until they open it again.
-
-## Optional: your own server
-
-This part only matters with [your own server](../code/optional-server). The user name is the tracker's `id`. The password is the first 16 bytes of HMAC-SHA256 of the text `pipit login`, made with the secret key and written as 32 hex characters.
-
-| Request | Body | When |
-|---|---|---|
-| `POST /v1/trackers` | `id`, `password` | Right after pairing |
-| `PUT /v1/trackers/ID/phones` | `token` | To get push alerts on this phone |
-| `DELETE /v1/trackers/ID/phones` | `token` | To stop them |
-| `DELETE /v1/trackers/ID` | None | When the owner removes the tracker |
-
-Bodies are JSON. All but the first use HTTP Basic sign-in with the same user name and password. Then send the tracker your address over Bluetooth with `server YOUR-DOMAIN 1883`, and connect the app to `wss://YOUR-DOMAIN/mqtt`.
-
-**Push alerts:** the server cannot read alerts, so it sends the encrypted message inside a plain push. A Notification Service Extension gets `id` and `m`, decodes `m` from base64, decrypts it, and writes the real words.
-
-**Updates:** send `update` over Bluetooth, then write the whole `Pipit.pipit` file to Update in pieces, in order. The tracker installs it only if the signature is right.

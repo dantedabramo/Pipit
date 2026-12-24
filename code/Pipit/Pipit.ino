@@ -33,7 +33,7 @@
 // ==================== PRODUCT DEFAULTS ====================
 // The same for every tracker you make. The app can change the first three.
 const char DEFAULT_APN[]    = "hologram";           // from your SIM company
-const char DEFAULT_SERVER[] = "broker.hivemq.com";  // or your own server, see code/optional-server
+const char DEFAULT_SERVER[] = "broker.hivemq.com";  // free public test server
 const uint16_t DEFAULT_PORT = 1883;
 // Public half of your update key, 130 characters. Empty = updates are off.
 const char UPDATE_KEY[]     = "";
