@@ -25,12 +25,12 @@ Pipit has real GPS and its own SIM card, so it can report from far away. When yo
 
 | | |
 |---|---|
-| 📍 **Finds itself** | A new position every 2 minutes while it moves. It sleeps when it is still |
-| 🔔 **Warns you** | When it moves, leaves a safe zone, comes back, or runs low on battery |
-| 🔊 **Makes noise** | Beeps or vibrates when you ask |
-| 📶 **Works near and far** | Bluetooth when you are close, the SIM when you are not |
-| ✈️ **Flight mode** | All its radios off for the hours you choose |
-| 🔒 **Keeps it private** | Messages are encrypted with a key only your tracker and your phone have |
+| **Finds itself** | A new position every 2 minutes while it moves. It sleeps when it is still |
+| **Warns you** | When it moves, leaves a safe zone, comes back, or runs low on battery |
+| **Makes noise** | Beeps or vibrates when you ask |
+| **Works near and far** | Bluetooth when you are close, the SIM when you are not |
+| **Flight mode** | All its radios off for the hours you choose |
+| **Keeps it private** | Messages are encrypted with a key only your tracker and your phone have |
 
 ## Where the project is
 
