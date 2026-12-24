@@ -22,7 +22,7 @@ Order the SIM, the Walter board and the two antennas first. Test those before yo
 | 16 | 10 µF ceramic capacitor, 10 V or more | 2 | Steady power when the radio starts |
 | 17 | Small perfboard, 20 × 15 mm | 1 | Holds parts 12 to 14 |
 | 18 | M3 × 10 mm screws and M3 nuts | 2 each | Close the case |
-| 19 | [3D-printed case](../case), about 52 g of PETG | 1 | Protection |
+| 19 | [3D-printed case](../case), about 54 g of PETG | 1 | Protection |
 
 You also need thin silicone wire (28 AWG), solder, heat-shrink tube, foam tape, hot glue, a soldering iron, flush cutters, a screwdriver or hex key for your screws, and a USB-C data cable.
 

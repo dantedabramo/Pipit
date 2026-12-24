@@ -50,12 +50,12 @@ Pipit has real GPS and its own SIM card, so it can report from far away. When yo
 
 <table>
 <tr>
-<td width="43%"><img src="images/blueprint/device.png" alt="The device, 74 by 62 by 26.5 mm, with its button, light, sound holes and USB-C"></td>
+<td width="43%"><img src="images/blueprint/device.png" alt="The device, 74 by 62 by 27.3 mm, with its button, light, sound holes and USB-C"></td>
 <td width="57%"><img src="images/blueprint/case.png" alt="The 3D-printed case pulled apart, showing where each part goes"></td>
 </tr>
 </table>
 
-It is 74 × 62 × 26.5 mm. The case prints in two parts and closes with two screws. The [case test report](docs/Pipit_case_test_report.pdf) shows where it is strong and where it breaks. Those tests are computer simulations, not tests of a printed case. To see the real size first, print and fold the [paper Pipit](docs/Paper_Pipit_US_Letter.pdf).
+It is 74 × 62 × 27.3 mm. The case prints in two parts and closes with two screws. The [case test report](docs/Pipit_case_test_report.pdf) shows where it is strong and where it breaks. Those tests are computer simulations, not tests of a printed case.
 
 ## Build one
 
