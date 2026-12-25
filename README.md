@@ -11,7 +11,7 @@
 ![Board: Walter ESP32-S3](https://img.shields.io/badge/board-Walter_ESP32--S3-123F7C)
 [![Licence: CC BY-NC-SA 4.0](https://img.shields.io/badge/licence-CC_BY--NC--SA_4.0-555)](LICENSE)
 
-[Parts](docs/PARTS.md) · [Build](docs/BUILD.md) · [Wiring](docs/WIRING.md) · [App](docs/APP.md) · [Printable blueprint](docs/Pipit_blueprint_white_paper.pdf) · [Case tests](docs/Pipit_case_test_report.pdf)
+[Parts](docs/PARTS.md) · [Build](docs/BUILD.md) · [Wiring](docs/WIRING.md) · [App](docs/APP.md) · [Build guide PDF](docs/Pipit_build_guide.pdf) · [Printable blueprint](docs/Pipit_blueprint_white_paper.pdf) · [Case tests](docs/Pipit_case_test_report.pdf)
 
 </div>
 
@@ -72,7 +72,7 @@ It is 74 × 62 × 27.3 mm. The case prints in two parts and closes with two scre
 | [`code/PartsTest`](code/PartsTest) | Tests one part at a time. Load this first |
 | [`code/Pipit`](code/Pipit) | The tracker's code |
 | [`case`](case) | The 3D-printed case. Open `Case_print.3mf`, or use the two STL files |
-| [`docs`](docs) | Parts, build steps, wiring, app messages, the case test report and the blueprint to print |
+| [`docs`](docs) | Parts, build steps, wiring, app messages, the build guide PDF, the case test report and the blueprint to print |
 | [`images`](images) | The drawing, the blueprint pictures and the app icon |
 
 ## Good to know
