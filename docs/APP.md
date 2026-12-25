@@ -91,7 +91,7 @@ Far away, the tracker and the app meet at a free public relay, `broker.hivemq.co
 | `speed`, `sats` | Speed in km/h, and satellites used |
 | `batt` | Rough battery percent, or −1 if not known yet |
 | `signal` | Cell signal in dBm. Closer to zero is better |
-| `event` | `none`, `movement`, `button`, `lowBattery`, `leftZone` or `backInZone` |
+| `event` | `none`, `movement`, `button`, `lowBattery`, `leftZone` or `backInZone` or `test` |
 | `eventId` | Goes up by 1 with every event |
 | `armed` | `true` if the movement alert is on |
 | `cmd`, `ok` | Time number of the last command, and whether all of it worked |
@@ -99,7 +99,9 @@ Far away, the tracker and the app meet at a free public relay, `broker.hivemq.co
 
 ### Info
 
-`id`, `name`, `fw`, `report`, `findrate`, `checkin`, `awake`, `sens`, `light`, `zone`, `zoneLat`, `zoneLon`, `zoneM`, `motion`, `history`.
+`id`, `name`, `fw`, `report`, `findrate`, `checkin`, `awake`, `sens`, `light`, `zone`, `zoneLat`, `zoneLon`, `zoneM`, `motion`, `history`, `push`.
+
+`push` is about [Lock Screen alerts](#lock-screen-alerts-far-away): `off`, `ready` (set up, nothing sent yet), `ok` (Apple took the last one) or `failed` (Apple refused the key or the record).
 
 ### History
 
@@ -135,6 +137,10 @@ Each time number must be higher than the last, which stops anyone replaying an o
 | `sens 8` | Motion sensitivity, 1 is the most sensitive | 1 to 127 |
 | `light on`, `light off` | Status light | |
 | `status`, `info` | Sends that message now | |
+| `push CONTAINER development` | Where Lock Screen alerts go. Bluetooth only | `development` or `production` |
+| `pushkey KEY_ID KEY` | The key that signs them. Bluetooth only | 64 hex characters |
+| `push test` | Sends a test alert, once push is set up | |
+| `push off` | Stops them and erases the key. Bluetooth only | |
 | `apn NAME` | Changes the SIM network name | |
 | `forget` | Erases everything, like a factory reset | |
 
@@ -147,4 +153,66 @@ Each time number must be higher than the last, which stops anyone replaying an o
 5. Show a notification only for an `eventId` you have not seen. The newest alert is sent again each time you reconnect.
 6. When the tracker disconnects, call `connect` again straight away. It does not time out.
 
-If someone swipes the app closed, iOS stops these alerts until they open it again. Far away with the app closed, alerts wait until the app is opened: it then reads the last status, which has the newest event.
+If someone swipes the app closed, iOS stops these alerts until they open it again.
+
+## Lock Screen alerts far away
+
+This part is optional and off until your app sets it up. Without it, far-away alerts wait until the app is opened: it then reads the last status, which has the newest event.
+
+With it, the tracker saves a small record in your app's own iCloud database (CloudKit) over the SIM, and Apple sends the push. There is still no server to run, but you need a paid Apple Developer account. It has passed its tests on a computer. No real push has been sent yet.
+
+**1. Make a key** on your Mac:
+
+```
+openssl ecparam -name prime256v1 -genkey -noout -out eckey.pem
+openssl ec -in eckey.pem -pubout
+```
+
+**2. Add the public part to CloudKit.** In Xcode, add **iCloud** with **CloudKit**, and **Push Notifications**. Then open your container in the [CloudKit Dashboard](https://icloud.developer.apple.com/dashboard), find **Server-to-Server Keys**, and paste in the public key that the second command printed. Copy the Key ID you get back.
+
+> [!WARNING]
+> `eckey.pem` is a secret. Never put it on GitHub or inside an app that you give to others. Paste it once into a setup screen in your own app, and keep it in the Keychain. If you lose a tracker, delete its key in the dashboard and make a new one.
+
+**3. Make the record type.** In Development, add a record type `PipitAlert` with these two fields. Make `tracker` queryable.
+
+| Field | Type | What it holds |
+|---|---|---|
+| `tracker` | String | The tracker's `id` |
+| `m` | String | The alert, encrypted like every other message, in base64 |
+
+**4. Subscribe in the app.** Ask for permission to show notifications, then save this once:
+
+```swift
+let sub = CKQuerySubscription(
+    recordType: "PipitAlert",
+    predicate: NSPredicate(format: "tracker == %@", trackerID),
+    subscriptionID: "pipit-\(trackerID)",
+    options: .firesOnRecordCreation)
+let info = CKSubscription.NotificationInfo()
+info.alertBody = "Pipit has an alert"
+info.soundName = "default"
+info.desiredKeys = ["m"]
+info.shouldSendMutableContent = true
+sub.notificationInfo = info
+try await CKContainer.default().publicCloudDatabase.save(sub)
+```
+
+**5. Set up the tracker** over Bluetooth, after pairing. `KEY` is the private key's 32 bytes in hex. In CryptoKit, that is `P256.Signing.PrivateKey(pemRepresentation:).rawRepresentation`.
+
+```
+push iCloud.com.example.pipit development
+pushkey KEY_ID KEY
+```
+
+**6. Test it.** Lock the iPhone and send `push test`. Info should change to `ok`, and the alert should arrive.
+
+**7. Show what happened.** The push says only "Pipit has an alert", because Apple can't read the rest. To show more, add a **Notification Service Extension**. It opens `m` with the tracker's secret key, from a Keychain group it shares with the app, and changes the text. The same alert can also come over Bluetooth, so check `eventId` and show it once.
+
+**Before TestFlight or the App Store**, choose **Deploy Schema Changes** in the dashboard, make sure the key is there for Production too, and send `push` again with `production`. Apple only lets a new kind of subscription be made in Development, so save it there first.
+
+**Good to know**
+
+- The tracker sends the alert before it looks for GPS or sleeps. If it can't, it tries 3 times in a row, then every 10 minutes and at each check-in.
+- Apple decides when a push arrives. It can be late, and several can become one.
+- Each alert uses roughly 10 KB of SIM data.
+- Records stay in your public database until you delete them. Apple can see the tracker's `id`, but not what the alert says.

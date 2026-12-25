@@ -1,4 +1,4 @@
-// PIPIT TRACKER for the QuickSpot Walter board, firmware 4.3
+// PIPIT TRACKER for the QuickSpot Walter board, firmware 4.4
 //
 // Every tracker gets this same file. Nothing personal is written in it.
 //   First start:   it invents its own random ID.
@@ -12,6 +12,11 @@
 // SIM and the app meet at a free public relay, which only passes on scrambled
 // messages. There is no server to run, no account and nothing to set up.
 //
+// Optional: Lock Screen alerts while the app is closed and the tracker is far
+// away. The tracker leaves its alert in your app's iCloud (CloudKit) and Apple
+// sends the push. The app passes on your CloudKit key after pairing, so the key
+// is never in this file. Until then this part stays off.
+//
 // This board uses GPS and the cell network in turns, never together. So Pipit
 // goes offline for a moment to find itself, then comes back and reports.
 // If it has not moved, it skips that and stays online.
@@ -24,10 +29,14 @@
 #include <Update.h>
 #include <NimBLEDevice.h>
 #include <psa/crypto.h>     // works with ESP32 board package 3.x and 4.x
+#include <mbedtls/ssl.h>
+#include <mbedtls/version.h>
+#include <esp_crt_bundle.h>  // the list of web certificates to trust
 #include <esp_random.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
 #include <driver/rtc_io.h>
+#include <sys/time.h>
 #include <time.h>
 
 // ==================== PRODUCT DEFAULTS ====================
@@ -35,13 +44,14 @@
 const char DEFAULT_APN[]    = "hologram";           // from your SIM company
 const char RELAY[]          = "broker.hivemq.com";  // free public relay, the app uses it too
 const uint16_t RELAY_PORT   = 1883;
+const char APPLE[]          = "api.apple-cloudkit.com";  // only used once the app sets up push
 // Public half of your update key, 130 characters. Empty = updates are off.
 const char UPDATE_KEY[]     = "";
 // A 2-pin buzzer that only clicks on steady power is passive. See the parts test.
 const bool BUZZER_IS_PASSIVE = false;
 // ==========================================================
 
-const char FIRMWARE[] = "4.3";
+const char FIRMWARE[] = "4.4";
 
 // ---------- Pins (all on the side of the board that has VIN) ----------
 #define MOTION_POWER 4   // the motion sensor is fed from this pin, also asleep
@@ -89,14 +99,15 @@ uint8_t key[32];             // the shared secret, only here and in the app
 
 WalterModem modem;
 
-// Lets the MQTT library talk through the cell modem
+// Lets the MQTT library, and the push below, talk through the cell modem
 class CellClient : public Client {
-  static const int ID = 1;  // the modem's connection number
+  const int ID;  // the modem's connection number
   uint8_t buf[1500];
   size_t have = 0, used = 0;
   unsigned long lastLook = 0;
  public:
   volatile bool open = false, waiting = false;  // changed by the modem's notices
+  explicit CellClient(int id) : ID(id) {}
   int connect(const char *host, uint16_t port) override {
     stop();
     if (!modem.socketConfig(ID, 1, 300, 0, 20, 100) || !modem.socketConfigExtended(ID) ||
@@ -140,7 +151,7 @@ class CellClient : public Client {
   }
   uint8_t connected() override { return open || used < have; }
   operator bool() override { return open; }
-} cell;
+} cell(1), web(2);  // 1 = the relay, 2 = Apple
 
 PubSubClient mqtt(cell);
 Preferences prefs;
@@ -150,6 +161,12 @@ NimBLECharacteristic *bleStatus = nullptr, *bleInfo = nullptr, *blePair = nullpt
 enum Source : uint8_t { FROM_MQTT, FROM_BLE, FROM_PAIRING };
 struct Packet { uint16_t len; Source from; uint8_t data[240]; };
 QueueHandle_t inbox;
+
+// Where push alerts go, sent by the app once. Empty = push is off.
+String pushPath, pushKeyId;
+uint8_t pushKey[32];
+bool pushOn = false;
+const char *pushState = "off";  // off, ready, ok or failed
 
 // These survive deep sleep
 RTC_DATA_ATTR float lastLat = 0, lastLon = 0;
@@ -184,6 +201,9 @@ uint32_t flyHours = 0;
 bool reportNow = true, sendInfoNow = true;
 RTC_DATA_ATTR bool alertNow = false;           // an alert still to send over the SIM, kept while asleep
 RTC_DATA_ATTR volatile bool bleAlertNow = false;  // an alert the nearby phone still needs
+RTC_DATA_ATTR bool pushNow = false;            // an alert Apple still has to get, kept while asleep
+uint8_t pushTries = 0;
+unsigned long lastPush = 0;
 unsigned long lastBleCommand = 0;              // someone is using the app right now
 
 void IRAM_ATTR onMotion() { moved = true; }
@@ -256,6 +276,15 @@ void buttonTask(void *) {
 // ---------- Settings memory ----------
 void saveConfig() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 
+bool loadPush() {
+  pushPath = prefs.getString("pushPath", "");
+  pushKeyId = prefs.getString("pushId", "");
+  pushOn = pushPath != "" && pushKeyId != "" && prefs.getBytesLength("pushKey") == 32 &&
+           prefs.getBytes("pushKey", pushKey, 32) == 32;
+  pushState = pushOn ? "ready" : "off";
+  return sendInfoNow = true;
+}
+
 void loadConfig() {
   if (prefs.getBytesLength("cfg") == sizeof(cfg)) prefs.getBytes("cfg", &cfg, sizeof(cfg));
   lastCmd = prefs.getUInt("lastCmd", 0);
@@ -269,6 +298,7 @@ void loadConfig() {
     deviceId = text;
     prefs.putString("id", deviceId);
   }
+  loadPush();
   owned = prefs.getBytesLength("key") == 32 && prefs.getBytes("key", key, 32) == 32;
   String base = "pipit/" + deviceId;
   topicCmd = base + "/cmd";
@@ -287,7 +317,7 @@ void factoryReset() {
   needFix = true;
   noFixCount = 0;
   inZone = -1;
-  alertNow = bleAlertNow = lowBatterySent = false;
+  alertNow = bleAlertNow = pushNow = lowBatterySent = false;
   strlcpy(lastEvent, "none", sizeof(lastEvent));
   delay(1500);  // let the beeps finish
   ESP.restart();
@@ -298,6 +328,8 @@ void newEvent(const char *name) {
   prefs.putUInt("eventId", ++eventId);
   Serial.printf("Event %lu: %s\n", (unsigned long)eventId, name);
   reportNow = alertNow = bleAlertNow = true;
+  pushNow = pushOn;
+  pushTries = 0;
 }
 
 // ---------- Motion sensor (LIS3DH) ----------
@@ -719,9 +751,10 @@ void startBluetooth() {
 WMGNSSFixEvent newFix = {};
 volatile bool gotFix = false, gotHelp = false;
 
-void onSocket(WMSocketEventType what, const WMSocketEventData *, void *) {
-  if (what == WALTER_MODEM_SOCKET_EVENT_RING) cell.waiting = true;
-  if (what == WALTER_MODEM_SOCKET_EVENT_DISCONNECTED) cell.open = false;
+void onSocket(WMSocketEventType what, const WMSocketEventData *data, void *) {
+  CellClient &c = data->conn_id == 2 ? web : cell;
+  if (what == WALTER_MODEM_SOCKET_EVENT_RING) c.waiting = true;
+  if (what == WALTER_MODEM_SOCKET_EVENT_DISCONNECTED) c.open = false;
 }
 
 void onGps(WMGNSSEventType what, const WMGNSSEventData *data, void *) {
@@ -764,6 +797,7 @@ void subscribeToCommands() {
 void radioOff() {
   mqtt.disconnect();
   cell.stop();
+  web.stop();
   modem.setOpState(WALTER_MODEM_OPSTATE_MINIMUM);
   searchFrom = 0;
 }
@@ -825,6 +859,7 @@ void checkZone() {
 }
 
 // ---------- Finding the position ----------
+bool pushFirst();
 unsigned long locateStart = 0;
 float lastSpeed = 0, lastAcc = 0;
 int lastSats = 0;
@@ -908,6 +943,7 @@ bool appInUse() { return bleConnected && lastBleCommand && millis() - lastBleCom
 
 bool timeToLocate() {
   if (!needFix || locating || updating) return false;
+  if (pushFirst() && registered()) return false;  // the alert goes first
   if (locateAsked) return !reportNow;  // send the answer to the command first
   if (appInUse()) return false;
   // Stay online a moment first, so waiting commands and alerts get through
@@ -974,18 +1010,241 @@ void sendStatus(const char *state) {
 }
 
 void sendInfo() {
-  char json[400];
+  char json[480];
   snprintf(json, sizeof(json),
            "{\"v\":3,\"id\":\"%s\",\"fw\":\"%s\",\"name\":\"%s\",\"report\":%lu,\"findrate\":%lu,"
            "\"checkin\":%lu,\"awake\":%lu,\"sens\":%lu,\"light\":%s,"
            "\"zone\":%s,\"zoneLat\":%.6f,\"zoneLon\":%.6f,\"zoneM\":%lu,"
-           "\"motion\":%s,\"history\":%s}",
+           "\"motion\":%s,\"history\":%s,\"push\":\"%s\"}",
            deviceId.c_str(), FIRMWARE, cfg.name, (unsigned long)cfg.reportSec, (unsigned long)cfg.findSec,
            (unsigned long)cfg.checkinMin, (unsigned long)cfg.awakeMin, (unsigned long)cfg.sens,
            cfg.light ? "true" : "false", cfg.zoneOn ? "true" : "false",
            cfg.zoneLat, cfg.zoneLon, (unsigned long)cfg.zoneM,
-           hasMotion ? "true" : "false", hasHistory ? "true" : "false");
+           hasMotion ? "true" : "false", hasHistory ? "true" : "false", pushState);
   sendMessage(topicInfo, json, true, bleInfo);
+}
+
+// ---------- Lock Screen alerts through Apple ----------
+// The tracker saves one small record in your app's iCloud database, and Apple
+// sends the push to your iPhone. The alert inside is scrambled, like every other
+// message. The request is signed with your CloudKit key, which never leaves here.
+String base64(const uint8_t *d, size_t n) {
+  const char *abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  String out;
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = d[i] << 16 | (i + 1 < n ? d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+    out += abc[v >> 18 & 63];
+    out += abc[v >> 12 & 63];
+    out += i + 1 < n ? abc[v >> 6 & 63] : '=';
+    out += i + 2 < n ? abc[v & 63] : '=';
+  }
+  return out;
+}
+
+// Signs with the CloudKit key, in the DER form Apple wants. Returns the length.
+size_t signForApple(const String &text, uint8_t *der) {
+  uint8_t hash[32], raw[64];
+  size_t len = 0;
+  sha256((const uint8_t *)text.c_str(), text.length(), hash);
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1), 256, PSA_KEY_USAGE_SIGN_HASH,
+                              PSA_ALG_ECDSA(PSA_ALG_SHA_256), pushKey, 32);
+  bool ok = id && psa_sign_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, raw, 64, &len) == PSA_SUCCESS;
+  psa_destroy_key(id);
+  if (!ok || len != 64) return 0;
+  size_t n = 2;
+  for (int part = 0; part < 2; part++) {
+    const uint8_t *p = raw + 32 * part;
+    int k = 32;
+    while (k > 1 && !*p) { p++; k--; }  // no zeros in front
+    bool pad = *p & 0x80;               // but one if the number would look negative
+    der[n++] = 0x02;
+    der[n++] = k + pad;
+    if (pad) der[n++] = 0;
+    memcpy(der + n, p, k);
+    n += k;
+  }
+  der[0] = 0x30;
+  der[1] = n - 2;
+  return n;
+}
+
+int webSend(void *, const unsigned char *d, size_t n) {
+  if (!web.connected()) return MBEDTLS_ERR_SSL_CONN_EOF;
+  size_t sent = web.write(d, min(n, (size_t)1400));
+  return sent ? (int)sent : MBEDTLS_ERR_SSL_CONN_EOF;
+}
+
+int webReceive(void *, unsigned char *d, size_t n) {
+  if (web.available()) return web.read(d, n);
+  return web.connected() ? MBEDTLS_ERR_SSL_WANT_READ : 0;
+}
+
+#if MBEDTLS_VERSION_MAJOR < 4  // newer versions bring their own
+int webRandom(void *, unsigned char *d, size_t n) { esp_fill_random(d, n); return 0; }
+#endif
+
+bool isComplete(const String &answer) {  // the headers, then as many bytes as they promise
+  int body = answer.indexOf("\r\n\r\n"), at = answer.indexOf("Content-Length: ");
+  return body > 0 && at > 0 && at < body && (int)answer.length() >= body + 4 + answer.substring(at + 16, body).toInt();
+}
+
+// Sends one web request to Apple and reads the answer. Gives up after 45 seconds.
+bool askApple(const String &request, String &answer) {
+  mbedtls_ssl_context ssl;
+  mbedtls_ssl_config conf;
+  mbedtls_ssl_init(&ssl);
+  mbedtls_ssl_config_init(&conf);
+  unsigned long start = millis();
+  auto again = [&](int r) {  // not ready yet: wait a moment, unless time is up
+    if ((r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) || millis() - start > 45000) return false;
+    delay(20);
+    return true;
+  };
+  answer = "";
+  int r = mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+  if (!r) {
+    mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);  // only talk to the real Apple
+#if MBEDTLS_VERSION_MAJOR < 4
+    mbedtls_ssl_conf_rng(&conf, webRandom, nullptr);
+#endif
+    r = esp_crt_bundle_attach(&conf);
+  }
+  if (!r) r = mbedtls_ssl_setup(&ssl, &conf);
+  if (!r) r = mbedtls_ssl_set_hostname(&ssl, APPLE);
+  if (!r) {
+    mbedtls_ssl_set_bio(&ssl, nullptr, webSend, webReceive, nullptr);
+    r = web.connect(APPLE, 443) ? 0 : -1;
+  }
+  if (!r) while ((r = mbedtls_ssl_handshake(&ssl)) && again(r)) {}
+  size_t sent = 0;
+  while (r >= 0 && sent < request.length()) {
+    r = mbedtls_ssl_write(&ssl, (const uint8_t *)request.c_str() + sent, request.length() - sent);
+    if (r > 0) sent += r;
+    else if (again(r)) r = 0;
+    else break;
+  }
+  if (r > 0) {
+    uint8_t part[256];
+    while (answer.length() < 4000 && !isComplete(answer)) {
+      r = mbedtls_ssl_read(&ssl, part, sizeof(part) - 1);
+      if (r > 0) { part[r] = 0; answer += (const char *)part; }
+      else if (!again(r)) break;
+    }
+  }
+  if (answer == "") Serial.printf("Apple not reachable (%d)\n", r);
+  web.stop();
+  mbedtls_ssl_free(&ssl);
+  mbedtls_ssl_config_free(&conf);
+  return answer.startsWith("HTTP/1.1 ");
+}
+
+// Apple only accepts a request with the right time, and its answers say what time it is
+bool setClock(const String &answer) {
+  int at = answer.indexOf("\r\nDate: ");
+  char month[4];
+  int d, y, h, m, s;
+  if (at < 0 || sscanf(answer.c_str() + at + 8, "%*3s, %d %3s %d %d:%d:%d", &d, month, &y, &h, &m, &s) != 6) return false;
+  const char *names = "JanFebMarAprMayJunJulAugSepOctNovDec", *found = strstr(names, month);
+  if (!found || y < 2026) return false;
+  int mon = (found - names) / 3 + 1;
+  // Days since 1970, counting years from March
+  int yy = mon <= 2 ? y - 1 : y;
+  long days = 365L * yy + yy / 4 - yy / 100 + yy / 400 + (153 * (mon + (mon > 2 ? -3 : 9)) + 2) / 5 + d - 1 - 719468;
+  timeval now = {(time_t)(days * 86400LL + h * 3600 + m * 60 + s), 0};
+  long off = labs((long)(time(nullptr) - now.tv_sec));
+  settimeofday(&now, nullptr);
+  return off > 60;  // true = the clock was wrong, so asking again makes sense
+}
+
+void sendPush() {
+  lastPush = millis();
+  if (pushTries < 200) pushTries++;
+  char json[100];
+  uint8_t packet[128], hash[32], der[80];
+  alertText(json, sizeof(json));
+  size_t n = encrypt(json, packet);
+  if (!n) return;
+  // The record's name has the event number, so sending it twice still gives one alert
+  String body = "{\"operations\":[{\"operationType\":\"create\",\"record\":{\"recordType\":\"PipitAlert\",\"recordName\":\"" +
+                deviceId + "-" + String(eventId) + "\",\"fields\":{\"tracker\":{\"value\":\"" + deviceId +
+                "\"},\"m\":{\"value\":\"" + base64(packet, n) + "\"}}}}]}";
+  sha256((const uint8_t *)body.c_str(), body.length(), hash);
+  String answer;
+  for (int go = 0; go < 2; go++) {
+    char date[24];
+    time_t now = time(nullptr);
+    struct tm t;
+    gmtime_r(&now, &t);
+    strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%SZ", &t);
+    n = signForApple(String(date) + ":" + base64(hash, 32) + ":" + pushPath, der);
+    if (!n) return;
+    String request = "POST " + pushPath + " HTTP/1.1\r\nHost: " + APPLE + "\r\nContent-Type: application/json" +
+                     "\r\nX-Apple-CloudKit-Request-KeyID: " + pushKeyId +
+                     "\r\nX-Apple-CloudKit-Request-ISO8601Date: " + date +
+                     "\r\nX-Apple-CloudKit-Request-SignatureV1: " + base64(der, n) +
+                     "\r\nContent-Length: " + String(body.length()) + "\r\n\r\n" + body;
+    if (!askApple(request, answer)) return;  // no answer: try again later
+    bool wrongClock = setClock(answer);
+    if (answer.substring(9, 12) != "401" || !wrongClock) break;
+  }
+  int code = answer.substring(9, 12).toInt();
+  bool refused = answer.indexOf("serverErrorCode") >= 0;
+  // "Already there" means an earlier try did arrive
+  bool sent = code == 200 && (!refused || answer.indexOf("already exists") >= 0 || answer.indexOf("\"CONFLICT\"") >= 0);
+  if (!sent && (code >= 500 || code == 429 || answer.indexOf("retryAfter") >= 0)) return;  // Apple is busy: try again later
+  pushNow = false;
+  const char *state = sent ? "ok" : "failed";
+  if (strcmp(state, pushState)) { pushState = state; sendInfoNow = true; }  // the app can show it
+  if (sent) Serial.println("Push handed to Apple");
+  else {
+    int at = answer.indexOf("serverErrorCode");
+    Serial.printf("Apple refused the push: %d %s\n", code, at < 0 ? "" : answer.substring(at + 15, at + 60).c_str());
+  }
+}
+
+// Three quick tries hold up GPS and sleep. After that it tries every 10 minutes and at each check-in.
+bool pushFirst() { return pushNow && pushTries < 3; }
+bool timeToPush() {
+  if (!pushNow || !registered()) return false;
+  return !lastPush || millis() - lastPush > (pushTries < 3 ? 15000UL : 600000UL);
+}
+
+// The app's setup, over Bluetooth only: "push CONTAINER development" or "push CONTAINER production",
+// then "pushkey KEY_ID KEY". KEY is the private key as 64 hex characters.
+bool setPush(const char *value) {
+  if (!strcmp(value, "off")) {
+    for (const char *k : {"pushPath", "pushId", "pushKey"}) prefs.remove(k);
+    memset(pushKey, 0, 32);
+    pushOn = pushNow = false;
+    pushState = "off";
+    return sendInfoNow = true;
+  }
+  char box[81], kind[12];
+  if (sscanf(value, "%80s %11s", box, kind) != 2 || strncmp(box, "iCloud.", 7)) return false;
+  if (strcmp(kind, "development") && strcmp(kind, "production")) return false;
+  for (const char *p = box; *p; p++) if (!isalnum((uint8_t)*p) && !strchr(".-_", *p)) return false;
+  prefs.putString("pushPath", "/database/1/" + String(box) + "/" + kind + "/public/records/modify");
+  return loadPush();
+}
+
+bool setPushKey(const char *value) {
+  const char *hex = strchr(value, ' ');
+  uint8_t k[32];
+  if (!hex || hex - value < 8 || hex - value > 64 || strlen(++hex) != 64) return false;
+  for (const char *p = value; *p; p++) if (!isalnum((uint8_t)*p) && p != hex - 1) return false;
+  for (int i = 0; i < 32; i++) {
+    char b[3] = {hex[2 * i], hex[2 * i + 1], 0};
+    if (!isxdigit((uint8_t)b[0]) || !isxdigit((uint8_t)b[1])) return false;
+    k[i] = strtoul(b, nullptr, 16);
+  }
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1), 256, PSA_KEY_USAGE_SIGN_HASH,
+                              PSA_ALG_ECDSA(PSA_ALG_SHA_256), k, 32);
+  if (!id) return false;  // not a real P-256 key
+  psa_destroy_key(id);
+  prefs.putString("pushId", String(value).substring(0, hex - 1 - value));
+  prefs.putBytes("pushKey", k, 32);
+  memset(k, 0, 32);
+  return loadPush();
 }
 
 // Sends saved positions, 10 at a time
@@ -1051,6 +1310,8 @@ bool setSwitch(bool &setting, bool on) {
   return true;
 }
 
+Source commandFrom = FROM_MQTT;  // the command that is running came this way
+
 // One command: a word, sometimes followed by a value
 bool runCommand(const char *word, const char *value) {
   String c = word;
@@ -1111,6 +1372,12 @@ bool runCommand(const char *word, const char *value) {
     newApn = true;
     return true;
   }
+  if (c == "push" && !strcmp(value, "test")) {  // a real push, to see if it works
+    if (pushOn) newEvent("test");
+    return pushOn;
+  }
+  if (c == "push") return commandFrom == FROM_BLE && setPush(value);
+  if (c == "pushkey") return commandFrom == FROM_BLE && setPushKey(value);
   if (c == "update") return startUpdate();
   if (c == "forget") { wantReset = true; return true; }
   return false;
@@ -1130,6 +1397,7 @@ void checkInbox() {
   if (!list || t < lastCmd) { Serial.println("Old command, ignored"); return; }
   lastCmd = t;
   prefs.putUInt("lastCmd", lastCmd);
+  commandFrom = p.from;
   if (p.from == FROM_BLE) lastBleCommand = millis();
 
   lastOk = true;
@@ -1157,6 +1425,7 @@ bool timeToSleep() {
   if (beepLeft || buzzLeft || playCode || updating || uxQueueMessagesWaiting(inbox)) return false;
   if (millis() < minAwakeUntil) return false;
   if (needFix && !noFixCount) return false;  // find the resting place first
+  if (pushFirst() && millis() - lastActive < 300000) return false;  // the alert goes first, if there is a network
   if (reportNow || (locateEnd && !mqtt.connected() && millis() - locateEnd < 120000)) return false;  // tell the app first
   // Timed check-in: sleep 20 s after a report, or after 3 minutes
   if (quickCheckin) return (sentAt && millis() - sentAt > 20000) || millis() > 180000;
@@ -1188,6 +1457,8 @@ void sleepAsUsual() {
 }
 
 // ---------- Start ----------
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // a secure web connection needs more than the usual 8 KB
+
 void setup() {
   Serial.begin(115200);
 #if ARDUINO_USB_CDC_ON_BOOT
@@ -1312,6 +1583,7 @@ void loop() {
     lastReport = millis();
     sendStatus(findMode ? "find" : "awake");
   }
+  if (!locating && timeToPush()) sendPush();
   if (flyHours && !locating && (modemReady || modemFailed)) {
     needFix = true;  // it will wake up somewhere else
     noFixCount = 0;

@@ -7,7 +7,7 @@
 **A small GPS tracker you can build yourself, for a bike or a suitcase.**
 
 ![Status: in progress](https://img.shields.io/badge/status-in_progress-BF4316)
-![Firmware 4.3](https://img.shields.io/badge/firmware-4.3-123F7C)
+![Firmware 4.4](https://img.shields.io/badge/firmware-4.4-123F7C)
 ![Board: Walter ESP32-S3](https://img.shields.io/badge/board-Walter_ESP32--S3-123F7C)
 [![Licence: CC BY-NC-SA 4.0](https://img.shields.io/badge/licence-CC_BY--NC--SA_4.0-555)](LICENSE)
 
@@ -37,9 +37,9 @@ Pipit has real GPS and its own SIM card, so it can report from far away. When yo
 **Pipit is a work in progress, and nobody has built one yet.**
 
 - [x] Circuit, case and parts list designed
-- [x] Tracker code compiles, and passed 110 checks in a simulator
+- [x] Tracker code compiles, and passed 149 checks in a simulator
 - [ ] iPhone app (in progress, not in this repository yet)
-- [ ] Test the code on a real board, including the new Bluetooth alerts
+- [ ] Test the code on a real board, including the new Bluetooth and Lock Screen alerts
 - [ ] Print the case and check the fit
 - [ ] Measure the battery life
 
@@ -80,7 +80,8 @@ It is 74 × 62 × 27.3 mm. The case prints in two parts and closes with two scre
 - It is not waterproof, and a metal suitcase blocks its signals.
 - The SIM uses LTE-M, which is not available in every country.
 - There is no server to run and no account. Far-away messages go through a free public relay. They are encrypted, but the relay can be slow or down.
-- Far away, alerts show when you open the app. Nearby, they arrive over Bluetooth, even with the app in the background.
+- Nearby, alerts arrive over Bluetooth, even with the app in the background. Far away, they show when you open the app.
+- With a paid Apple Developer account, far-away alerts can also reach a locked iPhone. [How to set that up](docs/APP.md#lock-screen-alerts-far-away).
 
 ## Disclaimer
 
