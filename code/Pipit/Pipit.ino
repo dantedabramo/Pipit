@@ -1,4 +1,4 @@
-// PIPIT TRACKER for the QuickSpot Walter board, firmware 4.1
+// PIPIT TRACKER for the QuickSpot Walter board, firmware 4.3
 //
 // Every tracker gets this same file. Nothing personal is written in it.
 //   First start:   it invents its own random ID.
@@ -7,6 +7,10 @@
 //                  you compare it with the app, then press the button once.
 //   Factory reset: hold the button 10 seconds. The ID, key and settings go.
 // The message format is in docs/APP.md.
+//
+// How it reaches your app: over Bluetooth when the phone is near. Far away, the
+// SIM and the app meet at a free public relay, which only passes on scrambled
+// messages. There is no server to run, no account and nothing to set up.
 //
 // This board uses GPS and the cell network in turns, never together. So Pipit
 // goes offline for a moment to find itself, then comes back and reports.
@@ -19,11 +23,7 @@
 #include <FFat.h>
 #include <Update.h>
 #include <NimBLEDevice.h>
-#include <mbedtls/gcm.h>
-#include <mbedtls/ecdh.h>
-#include <mbedtls/ecdsa.h>
-#include <mbedtls/sha256.h>
-#include <mbedtls/md.h>
+#include <psa/crypto.h>     // works with ESP32 board package 3.x and 4.x
 #include <esp_random.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
@@ -31,17 +31,17 @@
 #include <time.h>
 
 // ==================== PRODUCT DEFAULTS ====================
-// The same for every tracker you make. The app can change the first three.
+// The same for every tracker you make. The app can change the first one.
 const char DEFAULT_APN[]    = "hologram";           // from your SIM company
-const char DEFAULT_SERVER[] = "broker.hivemq.com";  // free public test server
-const uint16_t DEFAULT_PORT = 1883;
+const char RELAY[]          = "broker.hivemq.com";  // free public relay, the app uses it too
+const uint16_t RELAY_PORT   = 1883;
 // Public half of your update key, 130 characters. Empty = updates are off.
 const char UPDATE_KEY[]     = "";
 // A 2-pin buzzer that only clicks on steady power is passive. See the parts test.
 const bool BUZZER_IS_PASSIVE = false;
 // ==========================================================
 
-const char FIRMWARE[] = "4.1";
+const char FIRMWARE[] = "4.3";
 
 // ---------- Pins (all on the side of the board that has VIN) ----------
 #define MOTION_POWER 4   // the motion sensor is fed from this pin, also asleep
@@ -80,8 +80,6 @@ struct Config {
   uint32_t zoneM = 150;      // safe zone radius in metres
   char name[17] = "Pipit";
   char apn[33] = "";         // empty = use the default
-  char server[65] = "";
-  uint16_t port = 0;
 } cfg;
 
 // ---------- Who this tracker belongs to ----------
@@ -163,9 +161,10 @@ RTC_DATA_ATTR bool needFix = true;     // it moved since the last position
 RTC_DATA_ATTR uint8_t noFixCount = 0;  // tries in a row without a position
 
 bool hasMotion = false, hasHistory = false;
-bool moveServer = false, newApn = false;
+bool newApn = false;
 bool findMode = false, lastOk = true, quickCheckin = false;
 volatile bool bleConnected = false, moved = false, pressed = false;
+volatile int bleLinks = 0;                     // phones connected right now
 volatile bool wantPairing = false, wantReset = false;
 volatile int beepLeft = 0, buzzLeft = 0;       // on-off cycles still to do
 volatile uint8_t codeToPlay[4] = {0, 0, 0, 0};
@@ -179,10 +178,12 @@ unsigned long lastAlert = 0, lastTry = 0, sentAt = 0, minAwakeUntil = 0;
 unsigned long lastSubscribe = 0, onlineAt = 0, searchFrom = 0;
 unsigned long lastLocate = 0, locateEnd = 0;
 bool locating = false;
+bool locateAsked = false;  // the owner pressed "locate": go now, even with the app open
 volatile bool modemReady = false, modemFailed = false;
 uint32_t flyHours = 0;
-bool reportNow = true, sendInfoNow = true, alertNow = false;
-volatile bool bleAlertNow = false;             // an alert the nearby phone still needs
+bool reportNow = true, sendInfoNow = true;
+RTC_DATA_ATTR bool alertNow = false;           // an alert still to send over the SIM, kept while asleep
+RTC_DATA_ATTR volatile bool bleAlertNow = false;  // an alert the nearby phone still needs
 unsigned long lastBleCommand = 0;              // someone is using the app right now
 
 void IRAM_ATTR onMotion() { moved = true; }
@@ -286,6 +287,7 @@ void factoryReset() {
   needFix = true;
   noFixCount = 0;
   inZone = -1;
+  alertNow = bleAlertNow = lowBatterySent = false;
   strlcpy(lastEvent, "none", sizeof(lastEvent));
   delay(1500);  // let the beeps finish
   ESP.restart();
@@ -329,31 +331,54 @@ void setupMotion() {
   writeReg(0x30, 0x2A);
 }
 
+// ---------- Crypto helpers (PSA, the same on board package 3.x and 4.x) ----------
+psa_key_id_t importKey(psa_key_type_t type, size_t bits, psa_key_usage_t usage, psa_algorithm_t alg,
+                       const uint8_t *data, size_t n) {
+  psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&a, type);
+  if (bits) psa_set_key_bits(&a, bits);
+  psa_set_key_usage_flags(&a, usage);
+  psa_set_key_algorithm(&a, alg);
+  psa_key_id_t id = 0;
+  if (psa_import_key(&a, data, n, &id) != PSA_SUCCESS) return 0;
+  return id;
+}
+
+void sha256(const uint8_t *d, size_t n, uint8_t *out) {
+  size_t len;
+  psa_hash_compute(PSA_ALG_SHA_256, d, n, out, 32, &len);
+}
+
+void hmac(const uint8_t *k, size_t kn, const uint8_t *d, size_t dn, uint8_t *out) {
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_HMAC, 0, PSA_KEY_USAGE_SIGN_MESSAGE,
+                              PSA_ALG_HMAC(PSA_ALG_SHA_256), k, kn);
+  size_t len = 0;
+  if (!id || psa_mac_compute(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), d, dn, out, 32, &len) != PSA_SUCCESS)
+    memset(out, 0, 32);
+  psa_destroy_key(id);
+}
+
 // ---------- Encryption (AES-256-GCM) ----------
 // Packet = 12-byte nonce + scrambled text + 16-byte tag
 size_t encrypt(const char *text, uint8_t *out) {
-  size_t n = strlen(text);
+  size_t n = strlen(text), len = 0;
   esp_fill_random(out, 12);
-  mbedtls_gcm_context g;
-  mbedtls_gcm_init(&g);
-  mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256);
-  mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, n, out, 12, nullptr, 0,
-                            (const uint8_t *)text, out + 12, 16, out + 12 + n);
-  mbedtls_gcm_free(&g);
-  return n + 28;
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_AES, 256, PSA_KEY_USAGE_ENCRYPT, PSA_ALG_GCM, key, 32);
+  psa_status_t st = id ? psa_aead_encrypt(id, PSA_ALG_GCM, out, 12, nullptr, 0, (const uint8_t *)text, n,
+                                          out + 12, n + 16, &len) : PSA_ERROR_INVALID_HANDLE;
+  psa_destroy_key(id);
+  return st == PSA_SUCCESS ? len + 12 : 0;
 }
 
 bool decrypt(const uint8_t *in, size_t len, char *out, size_t max) {
   if (len < 28 || len - 28 >= max) return false;
-  size_t n = len - 28;
-  mbedtls_gcm_context g;
-  mbedtls_gcm_init(&g);
-  mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256);
-  int err = mbedtls_gcm_auth_decrypt(&g, n, in, 12, nullptr, 0,
-                                     in + 12 + n, 16, in + 12, (uint8_t *)out);
-  mbedtls_gcm_free(&g);
-  out[n] = 0;
-  return err == 0;
+  size_t n = 0;
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_AES, 256, PSA_KEY_USAGE_DECRYPT, PSA_ALG_GCM, key, 32);
+  psa_status_t st = id ? psa_aead_decrypt(id, PSA_ALG_GCM, in, 12, nullptr, 0, in + 12, len - 12,
+                                          (uint8_t *)out, max - 1, &n) : PSA_ERROR_INVALID_HANDLE;
+  psa_destroy_key(id);
+  out[st == PSA_SUCCESS ? n : 0] = 0;
+  return st == PSA_SUCCESS;
 }
 
 // Encrypts a message, sends it over MQTT and leaves a copy for Bluetooth
@@ -361,7 +386,8 @@ bool sendMessage(const String &topic, const char *json, bool keep, NimBLECharact
   static uint8_t packet[512];
   if (strlen(json) + 28 > sizeof(packet)) return false;
   size_t n = encrypt(json, packet);
-  if (ble) ble->setValue(packet, n);
+  if (!n) return false;
+  if (ble) { ble->setValue(packet, n); if (bleConnected) ble->notify(); }  // phones that turned on notifications get it at once
   return mqtt.connected() && mqtt.publish(topic.c_str(), packet, n, keep);
 }
 
@@ -389,33 +415,35 @@ bool pairing = false;
 unsigned long pairingEnds = 0;
 uint8_t myKey[65], appKey[65], myNonce[16], appNonce[16], newKey[32];
 int pairStep = 0;  // 0 waiting, 1 promised, 2 code playing, 3 accepted
-mbedtls_ecp_group curve;
-mbedtls_mpi mySecret;
-mbedtls_ecp_point myPoint;
-
-int randomBytes(void *, unsigned char *out, size_t n) { esp_fill_random(out, n); return 0; }
+psa_key_id_t mySecret = 0;  // this pairing's private key, never leaves the chip
 
 void sayToApp(const uint8_t *data, size_t n) {
   if (blePair) { blePair->setValue(data, n); blePair->notify(); }
 }
 
-void hmac(const uint8_t *k, size_t kn, const uint8_t *d, size_t dn, uint8_t *out) {
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), k, kn, d, dn, out);
+#ifndef PIPIT_TEST_KEY
+bool newPairingKey() {
+  psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&a, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&a, 256);
+  psa_set_key_usage_flags(&a, PSA_KEY_USAGE_DERIVE);
+  psa_set_key_algorithm(&a, PSA_ALG_ECDH);
+  return psa_generate_key(&a, &mySecret) == PSA_SUCCESS;
 }
+#else  // host tests only: a fixed key, to check the guide's test example
+bool newPairingKey() {
+  uint8_t k[32];
+  memset(k, PIPIT_TEST_KEY, 32);
+  mySecret = importKey(PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1), 256, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH, k, 32);
+  return mySecret != 0;
+}
+#endif
 
 bool finishKeys() {  // step 3
-  mbedtls_ecp_point app;
-  mbedtls_mpi shared;
-  mbedtls_ecp_point_init(&app);
-  mbedtls_mpi_init(&shared);
   uint8_t z[32], salt[32], prk[32], text[200];
-  int err = mbedtls_ecp_point_read_binary(&curve, &app, appKey, 65);
-  if (!err) err = mbedtls_ecp_check_pubkey(&curve, &app);
-  if (!err) err = mbedtls_ecdh_compute_shared(&curve, &shared, &app, &mySecret, randomBytes, nullptr);
-  if (!err) err = mbedtls_mpi_write_binary(&shared, z, 32);
-  mbedtls_ecp_point_free(&app);
-  mbedtls_mpi_free(&shared);
-  if (err) return false;
+  size_t zn = 0;  // the key agreement also checks that the app's key is a real P-256 point
+  if (!mySecret || psa_raw_key_agreement(PSA_ALG_ECDH, mySecret, appKey, 65, z, 32, &zn) != PSA_SUCCESS || zn != 32)
+    return false;
 
   size_t n = 0;  // everything that was said, in order
   memcpy(text, "pipit-pair-1", 12); n = 12;
@@ -423,7 +451,7 @@ bool finishKeys() {  // step 3
   memcpy(text + n, myNonce, 16); n += 16;
   memcpy(text + n, appKey, 65); n += 65;
   memcpy(text + n, appNonce, 16); n += 16;
-  mbedtls_sha256(text, n, salt, 0);
+  sha256(text, n, salt);
   hmac(salt, 32, z, 32, prk);  // HKDF-SHA256
   hmac(prk, 32, (const uint8_t *)"pipit owner key\x01", 16, newKey);
   uint8_t code[32];
@@ -470,18 +498,24 @@ void stopPairing() {
 void pairMessage(const uint8_t *d, size_t n) {
   if (!pairing) { uint8_t no[1] = {0xF0}; sayToApp(no, 1); return; }  // pairing is closed
   if (d[0] == 0x01 && n == 2) {
-    mbedtls_mpi_free(&mySecret); mbedtls_ecp_point_free(&myPoint);
-    mbedtls_mpi_init(&mySecret); mbedtls_ecp_point_init(&myPoint);
+    psa_destroy_key(mySecret);
+    mySecret = 0;
     size_t len = 0;
     playCode = false;
     pairStep = 0;
-    if (mbedtls_ecp_gen_keypair(&curve, &mySecret, &myPoint, randomBytes, nullptr) ||
-        mbedtls_ecp_point_write_binary(&curve, &myPoint, MBEDTLS_ECP_PF_UNCOMPRESSED, &len, myKey, 65)) return;
+    if (!newPairingKey() || psa_export_public_key(mySecret, myKey, 65, &len) != PSA_SUCCESS || len != 65) {
+      uint8_t no[1] = {0xF1};
+      sayToApp(no, 1);
+      return;
+    }
     esp_fill_random(myNonce, 16);
+#ifdef PIPIT_TEST_KEY
+    memset(myNonce, 0x33, 16);
+#endif
     uint8_t both[81], out[33] = {0x81};
     memcpy(both, myKey, 65);
     memcpy(both + 65, myNonce, 16);
-    mbedtls_sha256(both, 81, out + 1, 0);
+    sha256(both, 81, out + 1);
     pairStep = 1;
     sayToApp(out, 33);
   } else if (d[0] == 0x02 && n == 82 && pairStep == 1) {
@@ -510,13 +544,13 @@ void acceptPairing() {  // the button was pressed after the code
   lastCmd = 0;
   prefs.putUInt("lastCmd", 0);
   owned = true;
-  mbedtls_mpi_free(&mySecret);
-  mbedtls_mpi_init(&mySecret);
+  psa_destroy_key(mySecret);
+  mySecret = 0;
   uint8_t out[128] = {0x83};
   char text[64];
   snprintf(text, sizeof(text), "{\"id\":\"%s\",\"fw\":\"%s\"}", deviceId.c_str(), FIRMWARE);
   size_t n = encrypt(text, out + 1);
-  sayToApp(out, n + 1);
+  if (n) sayToApp(out, n + 1);
   Serial.println("Paired");
   beepLeft = 2;
   rawLed(0, 120, 0);  // green: it worked
@@ -530,63 +564,99 @@ void acceptPairing() {  // the button was pressed after the code
 // ---------- Firmware updates over Bluetooth ----------
 // File = "PIPT", size (4 bytes), signature length (1), signature (72), program.
 // It is installed only if your private update key signed it.
-bool updating = false;
-size_t updateSize = 0, updateGot = 0, headGot = 0;
+// The pieces are written as they arrive. The signature is checked in the main loop,
+// because checking it needs more memory than the Bluetooth task has.
+volatile bool updating = false, updateReady = false;
+uint32_t updateSize = 0, updateGot = 0, headGot = 0;
+unsigned long updateLast = 0;
 uint8_t head[81];
-mbedtls_sha256_context updateHash;
+psa_hash_operation_t updateHash = PSA_HASH_OPERATION_INIT;
+SemaphoreHandle_t updateLock;
 
-void stopUpdate(const char *why) {
-  if (updating) { Update.abort(); mbedtls_sha256_free(&updateHash); }
-  updating = false;
+void stopUpdate(const char *why) {  // call with updateLock held
+  if (updating) { Update.abort(); psa_hash_abort(&updateHash); }
+  updating = updateReady = false;
   Serial.printf("Update stopped: %s\n", why);
 }
 
 bool startUpdate() {
   if (strlen(UPDATE_KEY) != 130) return false;
+  xSemaphoreTake(updateLock, portMAX_DELAY);
   if (updating) stopUpdate("started again");
   headGot = updateGot = updateSize = 0;
-  mbedtls_sha256_init(&updateHash);
-  mbedtls_sha256_starts(&updateHash, 0);
-  updating = true;
-  return true;
+  updateHash = psa_hash_operation_init();
+  bool ok = psa_hash_setup(&updateHash, PSA_ALG_SHA_256) == PSA_SUCCESS;
+  updating = ok;
+  updateReady = false;
+  updateLast = millis();
+  xSemaphoreGive(updateLock);
+  return ok;
+}
+
+// A DER signature (what sign.js makes) turned into the 64 bytes PSA wants
+bool derToRaw(const uint8_t *der, size_t n, uint8_t *raw) {
+  size_t i = 0;
+  if (n < 8 || der[i++] != 0x30 || der[i++] != n - 2) return false;
+  for (int part = 0; part < 2; part++) {
+    if (i + 2 > n || der[i++] != 0x02) return false;
+    size_t len = der[i++];
+    if (len == 0 || i + len > n) return false;
+    const uint8_t *p = der + i;
+    i += len;
+    while (len > 32 && *p == 0) { p++; len--; }  // drop the sign byte
+    if (len > 32) return false;
+    memset(raw + part * 32, 0, 32 - len);
+    memcpy(raw + part * 32 + 32 - len, p, len);
+  }
+  return i == n;
 }
 
 bool signatureIsGood(const uint8_t *hash) {
-  uint8_t pub[65];
+  uint8_t pub[65], sig[64];
   for (int i = 0; i < 65; i++) {
     char b[3] = {UPDATE_KEY[2 * i], UPDATE_KEY[2 * i + 1], 0};
     pub[i] = strtoul(b, nullptr, 16);
   }
-  mbedtls_ecdsa_context c;
-  mbedtls_ecdsa_init(&c);
-  bool good = head[8] <= 72 &&
-              !mbedtls_ecp_group_load(&c.MBEDTLS_PRIVATE(grp), MBEDTLS_ECP_DP_SECP256R1) &&
-              !mbedtls_ecp_point_read_binary(&c.MBEDTLS_PRIVATE(grp), &c.MBEDTLS_PRIVATE(Q), pub, 65) &&
-              !mbedtls_ecdsa_read_signature(&c, hash, 32, head + 9, head[8]);
-  mbedtls_ecdsa_free(&c);
+  if (head[8] > 72 || !derToRaw(head + 9, head[8], sig)) return false;
+  psa_key_id_t id = importKey(PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1), 256, PSA_KEY_USAGE_VERIFY_HASH,
+                              PSA_ALG_ECDSA(PSA_ALG_SHA_256), pub, 65);
+  bool good = id && psa_verify_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, sig, 64) == PSA_SUCCESS;
+  psa_destroy_key(id);
   return good;
 }
 
-void updateChunk(const uint8_t *d, size_t n) {
-  if (!updating) return;
-  lastActive = millis();
+void updateChunk(const uint8_t *d, size_t n) {  // runs in the Bluetooth task
+  xSemaphoreTake(updateLock, portMAX_DELAY);
+  if (!updating || updateReady) { xSemaphoreGive(updateLock); return; }
+  updateLast = millis();
   while (n && headGot < 81) { head[headGot++] = *d++; n--; }
-  if (headGot < 81) return;
-  if (!updateSize) {
+  if (headGot == 81 && !updateSize) {
     memcpy(&updateSize, head + 4, 4);
-    if (memcmp(head, "PIPT", 4) || !updateSize || !Update.begin(updateSize)) return stopUpdate("not a Pipit update");
+    if (memcmp(head, "PIPT", 4) || !updateSize || !Update.begin(updateSize)) stopUpdate("not a Pipit update");
   }
-  if (!n) return;
-  if (updateGot + n > updateSize) return stopUpdate("too long");
-  mbedtls_sha256_update(&updateHash, d, n);
-  if (Update.write((uint8_t *)d, n) != n) return stopUpdate("could not write");
-  updateGot += n;
-  if (updateGot < updateSize) return;
+  if (updating && headGot == 81 && n) {
+    if (updateGot + n > updateSize) stopUpdate("too long");
+    else if (psa_hash_update(&updateHash, d, n) != PSA_SUCCESS || Update.write((uint8_t *)d, n) != n) stopUpdate("could not write");
+    else if ((updateGot += n) == updateSize) updateReady = true;  // the main loop finishes it
+  }
+  xSemaphoreGive(updateLock);
+}
+
+void checkUpdate() {  // main loop, while updating
+  xSemaphoreTake(updateLock, portMAX_DELAY);
+  if (updating && !updateReady && millis() - updateLast > 60000) stopUpdate("no data for a minute");
+  if (!updateReady) { xSemaphoreGive(updateLock); return; }
   uint8_t hash[32];
-  mbedtls_sha256_finish(&updateHash, hash);
-  if (!signatureIsGood(hash)) return stopUpdate("wrong signature");
-  if (!Update.end()) return stopUpdate("could not finish");
-  updating = false;
+  size_t len = 0;
+  bool good = psa_hash_finish(&updateHash, hash, 32, &len) == PSA_SUCCESS && signatureIsGood(hash);
+  bool done = good && Update.end();
+  if (!good) Update.abort();
+  if (!done) {
+    updating = updateReady = false;
+    Serial.printf("Update stopped: %s\n", good ? "could not finish" : "wrong signature");
+  }
+  xSemaphoreGive(updateLock);
+  if (!done) { lastOk = false; reportNow = true; return; }
   Serial.println("Update installed, restarting");
   delay(1500);
   ESP.restart();
@@ -616,10 +686,13 @@ class AlertCallbacks : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &, uint16_t on) override { if (on) bleAlertNow = true; }
 };
 class ServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer *, NimBLEConnInfo &) override { bleConnected = true; }
+  void onConnect(NimBLEServer *, NimBLEConnInfo &) override { bleConnected = ++bleLinks > 0; }
   void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int) override {
-    bleConnected = false;
-    if (updating) stopUpdate("phone left");
+    if (bleLinks > 0) bleLinks--;
+    bleConnected = bleLinks > 0;  // another phone may still be connected
+    xSemaphoreTake(updateLock, portMAX_DELAY);
+    if (updating && !updateReady) stopUpdate("phone left");
+    xSemaphoreGive(updateLock);
     NimBLEDevice::startAdvertising();
   }
 };
@@ -634,11 +707,11 @@ void startBluetooth() {
   service->createCharacteristic(BLE_UPDATE, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR)->setCallbacks(new UpdateCallbacks());
   blePair = service->createCharacteristic(BLE_PAIR, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
   blePair->setCallbacks(new PairCallbacks());
-  bleStatus = service->createCharacteristic(BLE_STATUS, NIMBLE_PROPERTY::READ);
-  bleInfo = service->createCharacteristic(BLE_INFO, NIMBLE_PROPERTY::READ);
+  bleStatus = service->createCharacteristic(BLE_STATUS, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  bleInfo = service->createCharacteristic(BLE_INFO, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
   bleAlert = service->createCharacteristic(BLE_ALERT, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
   bleAlert->setCallbacks(new AlertCallbacks());
-  service->start();
+  server->start();
   setAdvertising();
 }
 
@@ -698,7 +771,7 @@ void radioOff() {
 void keepOnline() {
   if (mqtt.connected()) {
     mqtt.loop();
-    // Asking again makes the server repeat a command that got lost on the way
+    // Asking again makes the relay repeat a command that got lost on the way
     if (millis() - lastSubscribe > 60000) subscribeToCommands();
     searchFrom = 0;
     return;
@@ -714,13 +787,7 @@ void keepOnline() {
     }
     return;
   }
-  // The server login is worked out from the shared key, so nobody types it
-  uint8_t raw[32];
-  char login[33];
-  hmac(key, 32, (const uint8_t *)"pipit login", 11, raw);
-  for (int i = 0; i < 16; i++) sprintf(login + 2 * i, "%02x", raw[i]);
-  mqtt.setServer(cfg.server[0] ? cfg.server : DEFAULT_SERVER, cfg.port ? cfg.port : DEFAULT_PORT);
-  if (!mqtt.connect(deviceId.c_str(), deviceId.c_str(), login)) { Serial.println("Message server not reachable"); return; }
+  if (!mqtt.connect(deviceId.c_str())) { Serial.println("Relay not reachable"); return; }
   Serial.println("Online");
   onlineAt = millis();
   subscribeToCommands();
@@ -776,6 +843,7 @@ void getGpsHelp() {
 }
 
 void startLocating() {
+  locateAsked = false;
   getGpsHelp();
   radioOff();
   Serial.println("Looking for GPS...");
@@ -839,7 +907,9 @@ void checkGps() {
 bool appInUse() { return bleConnected && lastBleCommand && millis() - lastBleCommand < 60000; }
 
 bool timeToLocate() {
-  if (!needFix || locating || updating || appInUse()) return false;
+  if (!needFix || locating || updating) return false;
+  if (locateAsked) return !reportNow;  // send the answer to the command first
+  if (appInUse()) return false;
   // Stay online a moment first, so waiting commands and alerts get through
   if (mqtt.connected() ? millis() - onlineAt < 8000 : millis() - locateEnd < 120000) return false;
   if (!lastLocate) return true;
@@ -862,6 +932,7 @@ void sendBleAlert() {
   uint8_t packet[128];
   alertText(json, sizeof(json));
   size_t n = encrypt(json, packet);
+  if (!n) return;
   bleAlert->setValue(packet, n);
   bleAlert->notify();
 }
@@ -889,7 +960,7 @@ void sendStatus(const char *state) {
   bool sent = sendMessage(topicStatus, json, true, bleStatus);
   Serial.printf("%s %s\n", sent ? "Sent:" : "Not sent (offline):", json);
   if (sent) sentAt = millis();
-  if (alertNow && mqtt.connected()) {  // a short copy the server can pass on as a push
+  if (alertNow && mqtt.connected()) {  // a short copy, just the event
     alertText(json, sizeof(json));
     if (sendMessage(topicAlert, json, false, nullptr)) alertNow = false;  // else try again next time
   }
@@ -905,11 +976,11 @@ void sendStatus(const char *state) {
 void sendInfo() {
   char json[400];
   snprintf(json, sizeof(json),
-           "{\"v\":3,\"fw\":\"%s\",\"name\":\"%s\",\"report\":%lu,\"findrate\":%lu,"
+           "{\"v\":3,\"id\":\"%s\",\"fw\":\"%s\",\"name\":\"%s\",\"report\":%lu,\"findrate\":%lu,"
            "\"checkin\":%lu,\"awake\":%lu,\"sens\":%lu,\"light\":%s,"
            "\"zone\":%s,\"zoneLat\":%.6f,\"zoneLon\":%.6f,\"zoneM\":%lu,"
            "\"motion\":%s,\"history\":%s}",
-           FIRMWARE, cfg.name, (unsigned long)cfg.reportSec, (unsigned long)cfg.findSec,
+           deviceId.c_str(), FIRMWARE, cfg.name, (unsigned long)cfg.reportSec, (unsigned long)cfg.findSec,
            (unsigned long)cfg.checkinMin, (unsigned long)cfg.awakeMin, (unsigned long)cfg.sens,
            cfg.light ? "true" : "false", cfg.zoneOn ? "true" : "false",
            cfg.zoneLat, cfg.zoneLon, (unsigned long)cfg.zoneM,
@@ -995,7 +1066,7 @@ bool runCommand(const char *word, const char *value) {
   if (c == "arm") return setSwitch(cfg.armed, true);
   if (c == "disarm") return setSwitch(cfg.armed, false);
   if (c == "status") return true;  // a status is sent after every command anyway
-  if (c == "locate") { needFix = true; noFixCount = 0; lastLocate = 0; return true; }
+  if (c == "locate") { needFix = true; noFixCount = 0; lastLocate = 0; locateAsked = true; return true; }
   if (c == "fly") {  // fly HOURS: radio fully off for a flight, the button ends it
     if (!hasNumber || n < 1 || n > 24) return false;
     flyHours = n;
@@ -1026,6 +1097,7 @@ bool runCommand(const char *word, const char *value) {
   }
   if (c == "name") {
     if (!*value || strlen(value) > 16 || strpbrk(value, "\"\\")) return false;
+    for (const char *p = value; *p; p++) if ((uint8_t)*p < 0x20) return false;  // no line breaks or tabs
     strlcpy(cfg.name, value, sizeof(cfg.name));
     saveConfig();
     sendInfoNow = true;
@@ -1037,16 +1109,6 @@ bool runCommand(const char *word, const char *value) {
     strlcpy(cfg.apn, value, sizeof(cfg.apn));
     saveConfig();
     newApn = true;
-    return true;
-  }
-  if (c == "server") {  // server NAME PORT, or just "server" for the default
-    char host[65] = "";
-    unsigned port = 0;
-    if (*value && (sscanf(value, "%64s %u", host, &port) != 2 || port < 1 || port > 65535)) return false;
-    strlcpy(cfg.server, host, sizeof(cfg.server));
-    cfg.port = port;
-    saveConfig();
-    moveServer = true;
     return true;
   }
   if (c == "update") return startUpdate();
@@ -1064,7 +1126,7 @@ void checkInbox() {
   if (!decrypt(p.data, p.len, text, sizeof(text))) { Serial.println("Wrong key, ignored"); return; }
   char *list = strchr(text, ' ');
   uint32_t t = strtoul(text, nullptr, 10);
-  if (list && t == lastCmd) return;  // the server repeats the newest one, that is normal
+  if (list && t == lastCmd) return;  // the relay repeats the newest one, that is normal
   if (!list || t < lastCmd) { Serial.println("Old command, ignored"); return; }
   lastCmd = t;
   prefs.putUInt("lastCmd", lastCmd);
@@ -1142,6 +1204,9 @@ void setup() {
   for (int pin : HELD) gpio_hold_dis((gpio_num_t)pin);
   rtc_gpio_deinit((gpio_num_t)BUTTON);
   pinMode(BUTTON, INPUT_PULLUP);
+  // A short press woke it up and is already over: count it as a press. A longer
+  // hold is still going, and the button task measures it as usual.
+  if (why == ESP_SLEEP_WAKEUP_EXT0 && digitalRead(BUTTON) == HIGH) pressed = true;
   rtc_gpio_deinit((gpio_num_t)MOTION);
   pinMode(MOTION, INPUT);
 
@@ -1155,12 +1220,10 @@ void setup() {
   prefs.begin("tracker");
   loadConfig();
   Serial.printf("ID %s, %s\n", deviceId.c_str(), owned ? "paired" : "not paired yet");
-  mbedtls_ecp_group_init(&curve);
-  mbedtls_ecp_group_load(&curve, MBEDTLS_ECP_DP_SECP256R1);
-  mbedtls_mpi_init(&mySecret);
-  mbedtls_ecp_point_init(&myPoint);
+  if (psa_crypto_init() != PSA_SUCCESS) Serial.println("Crypto did not start");
+  updateLock = xSemaphoreCreateMutex();
 
-  inbox = xQueueCreate(4, sizeof(Packet));
+  inbox = xQueueCreate(8, sizeof(Packet));
   xTaskCreate(alertTask, "alert", 3072, nullptr, 1, nullptr);
   xTaskCreate(buttonTask, "button", 2048, nullptr, 2, nullptr);
 
@@ -1172,6 +1235,7 @@ void setup() {
   if (hasMotion) attachInterrupt(MOTION, onMotion, RISING);
   startBluetooth();
   xTaskCreate(startModem, "modem", 8192, nullptr, 1, nullptr);
+  mqtt.setServer(RELAY, RELAY_PORT);
   mqtt.setCallback(onMessage);
   mqtt.setBufferSize(640);
   mqtt.setKeepAlive(120);
@@ -1210,10 +1274,9 @@ void loop() {
     delay(20);
     return;
   }
-  if (updating) { delay(5); return; }
+  if (updating) { checkUpdate(); delay(5); return; }
   if (modemFailed && !appInUse() && !updating && millis() > 600000) ESP.restart();  // try the modem again
   if (newApn && modemReady) { newApn = false; radioOff(); setAccessPoint(); lastTry = 0; modem.setOpState(WALTER_MODEM_OPSTATE_FULL); }
-  if (moveServer) { moveServer = false; mqtt.disconnect(); lastTry = 0; }
   if (locating) checkGps();
   else if (modemReady) {
     keepOnline();

@@ -6,8 +6,8 @@ Do the steps in order, and do not skip a check. If one fails, fix it before you 
 
 1. Install the [Arduino IDE](https://www.arduino.cc/en/software).
 2. In Settings, paste this into **Additional boards manager URLs**: `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
-3. In Boards Manager, install **esp32 by Espressif Systems**, version 3.1.1.
-4. In Library Manager, install **WalterModem** 1.6.1, **PubSubClient** 2.8 and **NimBLE-Arduino** 2.2.1.
+3. In Boards Manager, install **esp32 by Espressif Systems**, version 4.0.0.
+4. In Library Manager, install **WalterModem** 1.6.1, **PubSubClient** 2.8 and **NimBLE-Arduino** 2.6.1.
 5. Under Tools, choose these settings:
 
 | Setting | Choose |
@@ -82,7 +82,7 @@ Upload `code/Pipit/Pipit.ino`. There is nothing to fill in if you use a Hologram
 | Codes do not match | Stop, and start again away from other people |
 | `Looking for network` keeps repeating | Check the LTE antenna, that the SIM is active, and LTE-M coverage |
 | `No GPS here` | Go outside with a clear view of the sky |
-| `Message server not reachable` | The free test server may be down. Try again later |
+| `Relay not reachable` | The free public relay may be down. Try again later. Bluetooth still works nearby |
 | Too many movement alerts | Lower the sensitivity: a higher `sens` number |
 
 ## Safety

@@ -15,8 +15,8 @@ Every address is `7b1e00XX-5c3a-4b8e-9d2f-1a6c4e8b2f10`, with these two characte
 | `10` | Pairing service | Scan for this. Seen only while pairing is open |
 | `01` | Main service | Scan for this later, to find a paired tracker |
 | `02` | Command | Write |
-| `03` | Status | Read |
-| `04` | Info | Read |
+| `03` | Status | Read, and turn on notifications |
+| `04` | Info | Read, and turn on notifications |
 | `05` | Pair | Write, and turn on notifications |
 | `06` | Update | Not used yet. Updates over Bluetooth are off |
 | `07` | Alert | Turn on notifications |
@@ -67,7 +67,9 @@ Every message is AES-256-GCM: a 12-byte nonce, the encrypted text, then a 16-byt
 | Message | `000102030405060708090a0b7635e02df0d5f22bbd71b7e9d48c084db60780eb81508fccf41c4963c1ff836558` |
 | You should get | `1766500000 beep 5` |
 
-Over the internet, messages use MQTT 3.1.1. The tracker connects to the free public test server `broker.hivemq.com` on port 1883, and `ID` is the tracker's `id`:
+Far away, the tracker and the app meet at a free public relay, `broker.hivemq.com`, with MQTT 3.1.1 on port 1883. There is no server to run, no account and no password. The relay only passes on encrypted messages. Give the app its own client id, such as the tracker's `id` plus `-app-` and a random part: with the tracker's own `id`, the relay would drop the tracker.
+
+`ID` is the tracker's `id`:
 
 | Topic | What it carries | Kept for later? |
 |---|---|---|
@@ -97,7 +99,7 @@ Over the internet, messages use MQTT 3.1.1. The tracker connects to the free pub
 
 ### Info
 
-`name`, `fw`, `report`, `findrate`, `checkin`, `awake`, `sens`, `light`, `zone`, `zoneLat`, `zoneLon`, `zoneM`, `motion`, `history`.
+`id`, `name`, `fw`, `report`, `findrate`, `checkin`, `awake`, `sens`, `light`, `zone`, `zoneLat`, `zoneLon`, `zoneM`, `motion`, `history`.
 
 ### History
 
@@ -117,7 +119,7 @@ Each time number must be higher than the last, which stops anyone replaying an o
 | `beep 9` | Beeps for that many seconds | 1 to 60 |
 | `buzz 5` | Vibrates for that many seconds | 1 to 60 |
 | `stop` | Stops sound and vibration | |
-| `locate` | Finds a new position now | |
+| `locate` | Finds a new position now. It leaves the cell network for up to 3 minutes | |
 | `find 30` | Fast positions for that many minutes | 1 to 240 |
 | `normal` | Ends find mode | |
 | `arm`, `disarm` | Movement alert on or off | |
@@ -134,7 +136,6 @@ Each time number must be higher than the last, which stops anyone replaying an o
 | `light on`, `light off` | Status light | |
 | `status`, `info` | Sends that message now | |
 | `apn NAME` | Changes the SIM network name | |
-| `server NAME 1883` | Uses another MQTT server | |
 | `forget` | Erases everything, like a factory reset | |
 
 ## Bluetooth alerts on iPhone
@@ -146,4 +147,4 @@ Each time number must be higher than the last, which stops anyone replaying an o
 5. Show a notification only for an `eventId` you have not seen. The newest alert is sent again each time you reconnect.
 6. When the tracker disconnects, call `connect` again straight away. It does not time out.
 
-If someone swipes the app closed, iOS stops these alerts until they open it again.
+If someone swipes the app closed, iOS stops these alerts until they open it again. Far away with the app closed, alerts wait until the app is opened: it then reads the last status, which has the newest event.
